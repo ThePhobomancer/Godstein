@@ -32,6 +32,7 @@ from hexmap.ui.hex_notes import NotesController
 from hexmap.ui.icon_panel import IconController
 from hexmap.ui.player_panel import PlayerController
 from hexmap.ui.round_history import RoundHistoryController
+from hexmap.ui.shortcuts import NUMBER_KEYS, ShortcutController
 from hexmap.ui.map_view import MAX_RADIUS, MapView, Tool
 from hexmap.ui.terrain_dialog import TerrainTypesDialog, swatch
 
@@ -53,10 +54,12 @@ class MainWindow(QMainWindow):
         self.exports = ExportController(self)
         self.rounds = RoundHistoryController(self)
         self.notes = NotesController(self)
+        self.shortcuts = ShortcutController(self)
         self._build_sidebar()
         self._build_toolbar()
         self._build_menus()
         self.icons.install_menu(self.menuBar())
+        self.shortcuts.install(self.tools_menu, self.icons.menu, self.view_menu)
         self.statusBar()
         self.hover_label = QLabel()
         self.statusBar().addPermanentWidget(self.hover_label)
@@ -80,7 +83,7 @@ class MainWindow(QMainWindow):
         self.tool_group = QButtonGroup(self)
         self.tool_buttons: dict[Tool, QPushButton] = {}
         for n, (tool, text, tip) in enumerate((
-            (Tool.SELECT, "Select", "Click a hex to see its details (Esc)"),
+            (Tool.SELECT, "Select", "Click a hex to see its details (S or Esc)"),
             (Tool.BRUSH, "Brush", "Click or drag to paint (B)"),
             (Tool.FILL, "Fill", "Change a connected area of the same terrain (F)"),
             (Tool.RECTANGLE, "Rectangle", "Drag a box to paint every hex inside it (R)"),
@@ -114,7 +117,10 @@ class MainWindow(QMainWindow):
         terrain = QGroupBox("Terrain")
         tl = QVBoxLayout(terrain)
         self.terrain_list = QListWidget()
-        self.terrain_list.setToolTip("Pick a terrain to paint with. Right-click a hex on the map to pick up its terrain.")
+        self.terrain_list.setToolTip(
+            "Pick a terrain to paint with. Right-click a hex on the map to pick up its terrain. "
+            "Shortcuts: 1 to 9 and 0 for the first ten, T to pick from a list"
+        )
         self.terrain_list.itemClicked.connect(self._on_terrain_clicked)
         tl.addWidget(self.terrain_list)
         edit_terrain = QPushButton("Edit terrain types…")
@@ -207,8 +213,9 @@ class MainWindow(QMainWindow):
         e.addSeparator()
         self._act(e, "Edit &terrain types…", self.edit_terrain_types)
 
-        t = mb.addMenu("&Tools")
-        self._act(t, "&Select", lambda: self.set_tool(Tool.SELECT), "Esc")
+        t = self.tools_menu = mb.addMenu("&Tools")
+        select = self._act(t, "&Select", lambda: self.set_tool(Tool.SELECT))
+        select.setShortcuts([QKeySequence("S"), QKeySequence("Esc")])
         self._act(t, "&Brush", lambda: self.set_tool(Tool.BRUSH), "B")
         self._act(t, "&Fill", lambda: self.set_tool(Tool.FILL), "F")
         self._act(t, "&Rectangle", lambda: self.set_tool(Tool.RECTANGLE), "R")
@@ -234,7 +241,7 @@ class MainWindow(QMainWindow):
         m.addSeparator()
         self._act(m, "World &settings…", self.edit_settings)
 
-        v = mb.addMenu("&View")
+        v = self.view_menu = mb.addMenu("&View")
         self._act(v, "Zoom &in", lambda: self.map_view.zoom_by(1.25), QKeySequence.ZoomIn)
         self._act(v, "Zoom &out", lambda: self.map_view.zoom_by(0.8), QKeySequence.ZoomOut)
         self._act(v, "&Fit map to window", self.map_view.fit, "Ctrl+0")
@@ -566,8 +573,10 @@ class MainWindow(QMainWindow):
         self.terrain_list.clear()
         self.only_over_combo.blockSignals(True)
         self.only_over_combo.clear()
-        for t in w.terrain_types.values():
+        for n, t in enumerate(w.terrain_types.values()):
             tip = f"{t.name}: default vision cost {'impassable' if t.vision_cost >= 99 else f'{t.vision_cost:g}'}"
+            if n < len(NUMBER_KEYS):
+                tip += f". Shortcut: {NUMBER_KEYS[n]}"
             item = QListWidgetItem(swatch(t.color), t.name)
             item.setData(Qt.UserRole, t.id)
             item.setToolTip(tip)

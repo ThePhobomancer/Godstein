@@ -66,7 +66,7 @@ class IconController:
         owner_row = QHBoxLayout()
         owner_row.addWidget(QLabel("Owner"))
         self.owner_combo = QComboBox()
-        self.owner_combo.setToolTip("New icons you place get this owner")
+        self.owner_combo.setToolTip("New icons you place get this owner. Shortcuts: O to pick, Alt+1 to Alt+9 for a player, Alt+0 for no owner")
         owner_row.addWidget(self.owner_combo, 1)
         pl.addLayout(owner_row)
         self.place_hint = QLabel("Pick a type, then click hexes to place it.")
@@ -114,7 +114,7 @@ class IconController:
 
     def install_menu(self, menubar) -> None:
         w = self.window
-        m = menubar.addMenu("&Icons")
+        m = self.menu = menubar.addMenu("&Icons")
 
         def act(text, slot, shortcut=None):
             a = QAction(text, w)
@@ -125,9 +125,10 @@ class IconController:
             return a
 
         self.edit_action = act("&Edit selected icon…", lambda: self.edit_icon(), "Ctrl+E")
+        self.edit_action.setShortcuts([QKeySequence("Ctrl+E"), QKeySequence(Qt.Key_Return), QKeySequence(Qt.Key_Enter)])
         self.hide_action = act("Toggle &hidden", self.toggle_hidden, "Ctrl+H")
         self.delete_action = act("&Delete selected icon", self.delete_icon, QKeySequence.Delete)
-        self.stop_action = act("&Stop placing icons (Esc)", lambda: self.layer.set_placing(None, self.view))
+        self.stop_action = act("&Stop placing icons (S or Esc)", lambda: self.layer.set_placing(None, self.view))
         m.addSeparator()
         act("&Random placement…", self.random_placement, "Ctrl+Shift+R")
         m.addSeparator()
@@ -271,13 +272,21 @@ class IconController:
             owner = self.owner_combo.currentText() if self.owner_combo.currentData() else "no owner"
             self.place_hint.setText(
                 f"Placing {t.name} ({owner}): click hexes. Double-click to place and open its settings. "
-                "Click the type again or press Esc to stop."
+                f"Click the type again{self._key_hint('Tools/select', ' or press {}')} to stop."
             )
-            self.window.statusBar().showMessage(f"Placing {t.name}. Esc to stop.")
+            stop = self._key_hint("Tools/select", " {} to stop.")
+            change = self._key_hint("Icons/pick_owner_for_new_icons", " {} to change owner.")
+            self.window.statusBar().showMessage(f"Placing {t.name}.{stop}{change}")
         else:
             self.place_hint.setText("Pick a type, then click hexes to place it.")
             self.window.statusBar().clearMessage()
         self.stop_action.setEnabled(tid is not None)
+
+    def _key_hint(self, action_id: str, template: str) -> str:
+        """template filled with the action's keys, or "" when it has none."""
+        shortcuts = getattr(self.window, "shortcuts", None)
+        keys = shortcuts.key_text(action_id) if shortcuts else ""
+        return template.format(keys) if keys else ""
 
     def _show_tool_buttons(self, placing: bool) -> None:
         """While placing icons no terrain tool is in use, so no tool button is shown as on."""
