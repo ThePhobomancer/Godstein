@@ -3,7 +3,11 @@ import os
 
 import pytest
 
-from hexmap.model.exports import clean_name, crop_range, export_filename, remembered_areas, world_map_filename
+from hexmap.model.exports import (
+    HATCH_ANGLES, area_hatch_angles, clean_name, crop_range, export_filename, hatch_angle_by_hex, label_hex,
+    remembered_areas, world_map_filename,
+)
+from hexmap.model.hexgrid import neighbours
 from hexmap.model.players import Player
 from hexmap.model.world import Icon, World
 
@@ -44,6 +48,29 @@ def test_remembered_areas_group_by_round_and_contact():
     assert sorted((rnd, sorted(a)) for rnd, a in areas) == [(1, [(1, 5), (2, 5)]), (1, [(10, 5)]), (2, [(3, 5)])]
 
 
+def test_touching_areas_are_hatched_different_ways():
+    w = World(20, 12)
+    # three areas that all touch each other, and one on its own
+    remembered = {(1, 5): 1, (2, 5): 1, (3, 5): 2, (2, 6): 3, (3, 6): 3, (10, 5): 1}
+    by_hex = hatch_angle_by_hex(w, remembered)
+    assert set(by_hex) == set(remembered)
+    for h, angle in by_hex.items():
+        for n in neighbours(w, *h):
+            if n in by_hex and remembered[n] != remembered[h]:
+                assert by_hex[n] != angle
+    assert by_hex[(10, 5)] == HATCH_ANGLES[0]  # an area touching no other keeps the usual hatch
+    areas = remembered_areas(w, remembered)
+    assert area_hatch_angles(w, areas)[0] == HATCH_ANGLES[0]
+
+
+def test_round_number_goes_deep_inside_the_area_away_from_icons():
+    w = World(20, 12)
+    area = [(c, r) for c in range(3, 8) for r in range(3, 8)]
+    assert label_hex(w, area) == (5, 5)  # the middle of a 5 by 5 block
+    assert label_hex(w, area, {(5, 5)}) != (5, 5)
+    assert label_hex(w, [(0, 0)], {(0, 0)}) == (0, 0)  # an area of one hex with an icon still gets it
+
+
 @pytest.fixture
 def played(window):
     """A window two rounds into a game with Alice and Bob."""
@@ -73,6 +100,10 @@ def test_player_export_is_cropped_and_labelled(played):
     assert c1 - c0 < 29 and r1 - r0 < 19  # cropped
     assert world.rng == (0, 0, 29, 19)
     assert [rnd for rnd, _ in alice.areas] == [0]  # the area seen in round 0 gets a label
+    assert [rnd for rnd, _ in alice.round_labels] == [0]
+    rnd, h = alice.round_labels[0]
+    assert h in alice.areas[0][1]  # written inside the area, not in a margin
+    assert alice.left_w == world.left_w  # no margin for labels
     kinds = [e[0] for e in alice.legend]
     assert "terrain" in kinds and "icon" in kinds and "remembered" in kinds and "unknown" in kinds
     assert all(e[1].name != "Bob the Bold" for e in alice.legend if e[0] == "player")

@@ -4,12 +4,13 @@ Recalculate vision, and the fog drawn over hexes the chosen player cannot see.""
 from __future__ import annotations
 
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt
-from PySide6.QtGui import QBrush, QColor, QFont, QImage, QPainter, QPen, QPixmap
+from PySide6.QtGui import QBrush, QColor, QFont, QImage, QPainter, QPen, QPixmap, QTransform
 from PySide6.QtWidgets import (
     QDialog, QGroupBox, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMessageBox, QPushButton,
     QVBoxLayout,
 )
 
+from hexmap.model.exports import hatch_angle_by_hex
 from hexmap.model.geometry import hex_center, map_bounds, visible_range
 from hexmap.model.rounds import RewindAction
 from hexmap.model.icon_actions import DeleteIconsAction, EditIconAction, RemovePlayerOwnershipAction
@@ -41,8 +42,25 @@ def _swatch(colour: str, size: int = 14) -> QPixmap:
     return pm
 
 
-def hatch_brush() -> QBrush:
-    """Grey diagonal hatch for remembered hexes: bold lines one way, unlike any terrain pattern."""
+def hatch_brush(angle: int = 45) -> QBrush:
+    """Grey hatch for remembered hexes: bold lines one way, unlike any terrain pattern.
+    *angle* is the direction of the lines in degrees; 45 is the usual diagonal, and
+    remembered areas that touch are given different ones (see area_hatch_angles)."""
+    if angle in (0, 90):
+        # straight across or down: drawn as they are, so the lines stay crisp, with the
+        # same spacing as the diagonal ones (12 / sqrt 2, two lines to a 17 px tile)
+        tile = QImage(17, 17, QImage.Format_ARGB32_Premultiplied)
+        tile.fill(Qt.transparent)
+        p = QPainter(tile)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        p.setPen(QPen(HATCH, 2.2))
+        for k in (4.25, 12.75):
+            if angle == 0:
+                p.drawLine(QPointF(0, k), QPointF(17, k))
+            else:
+                p.drawLine(QPointF(k, 0), QPointF(k, 17))
+        p.end()
+        return QBrush(tile)
     tile = QImage(12, 12, QImage.Format_ARGB32_Premultiplied)
     tile.fill(Qt.transparent)
     p = QPainter(tile)
@@ -51,7 +69,23 @@ def hatch_brush() -> QBrush:
     for k in (-12, 0, 12):
         p.drawLine(QPointF(k, 12), QPointF(k + 12, 0))
     p.end()
-    return QBrush(tile)
+    brush = QBrush(tile)
+    if angle != 45:
+        brush.setTransform(QTransform().rotate(45 - angle))
+    return brush
+
+
+class HatchBrushes:
+    """One hatch brush per direction, made when first needed."""
+
+    def __init__(self) -> None:
+        self._brushes: dict[int, QBrush] = {}
+
+    def __call__(self, angle: int) -> QBrush:
+        b = self._brushes.get(angle)
+        if b is None:
+            b = self._brushes[angle] = hatch_brush(angle)
+        return b
 
 
 class VisionOverlay:
@@ -63,13 +97,18 @@ class VisionOverlay:
         self._img: QImage | None = None
         self._img_key = None
         self._img_scale = 1.0
-        self._hatch = hatch_brush()
+        self._hatch = HatchBrushes()
+        self._angles: dict = {}
+        self._angles_key = None
 
     def paint(self, p: QPainter, view) -> None:
         w = view.world
         pv = self.c.current_view()
         if pv is None or w is None:
             return
+        if self._angles_key is not pv:  # touching remembered areas get different hatching
+            self._angles_key = pv
+            self._angles = hatch_angle_by_hex(w, {h: m.round for h, m in pv.known.items() if pv.remembered(h)})
         bw, bh = map_bounds(w.width, w.height, w.orientation)
         cache_s = min(8.0, FOG_CACHE_MAX_PX / max(bw, bh))
         p.save()
@@ -125,7 +164,7 @@ class VisionOverlay:
                 terrain.draw_hex(p, t, poly)
                 if pv.remembered(h) is not None:
                     p.setPen(Qt.NoPen)
-                    p.setBrush(self._hatch)
+                    p.setBrush(self._hatch(self._angles.get(h, 45)))
                     p.drawPolygon(poly)
                 if labels:
                     p.setPen(text_colour(terrain.fill(t)))

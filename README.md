@@ -25,9 +25,9 @@ ones she saw in an earlier round and remembers; white hexes she has never seen.
 ![Alice's vision view, with remembered hexes hatched and unseen hexes white](docs/screenshots/player-vision-view.png)
 
 **Exported player map:** what *End round* or *Export map…* writes for a player, with the
-round, "seen round N" labels in the margin and a legend.
+round, the round each remembered area was last seen written inside it, and a legend.
 
-![Alice's exported round 2 map with legend](docs/screenshots/player-map-export.png)
+![Alice's exported round 3 map with round numbers inside the remembered areas and a legend](docs/screenshots/player-map-export.png)
 
 **Player settings:** colour, vision range, per-terrain vision costs and custom variables.
 
@@ -89,7 +89,7 @@ round, "seen round N" labels in the margin and a legend.
 **Stage 5 – map memory and round history**
 
 - When the round counter goes up, the app recalculates vision, records what every player sees as the memory of the round being left, then moves on. It is one undo step.
-- In a player's vision view, hexes they saw before but cannot see now are drawn as they last saw them, with a grey diagonal hatch and faded icons. Hovering over one says "seen round N". Hexes they never saw stay blank white.
+- In a player's vision view, hexes they saw before but cannot see now are drawn as they last saw them, with a grey diagonal hatch and faded icons; where areas last seen in different rounds touch, their hatching runs in different directions. Hovering over one says "seen round N". Hexes they never saw stay blank white.
 - Seeing a hex again replaces what they remember with what is there now. Hidden icons they once saw (through a scout, or because they owned them) stay in their memory until one of their scouts looks at that hex again, so losing an icon keeps the last view it gave.
 - **Going back in time:** lower the round counter to see exactly what each player knew in that round, never anything later. Advancing again from there replaces the memory of the later rounds with the newly calculated one.
 - Each round stores only the hexes seen that round, which keeps world files small. Memory can be turned off in *World settings* (Map memory).
@@ -98,7 +98,7 @@ round, "seen round N" labels in the margin and a legend.
 
 - *File → Export map…* (Ctrl+P) exports the map the vision view shows: one player's, or the whole world in the GM view. Pick PNG, PDF or JPEG in the save dialog.
 - *File → Export all maps…* writes every player's map and the full world map into a folder named after the world, inside the export folder you pick: `Eldoria/Eldoria_3_Alice.png`, `Eldoria/Eldoria_3_world.png` and so on (world name, round, player). Names are cleaned up for file names.
-- A player's map shows only what they see now and what they remember, cropped to that area plus one hex. Remembered areas are hatched and labelled "seen round N" in the left margin; hexes they never saw are white with a thin grey outline, so it prints well. Every export has the player's name, the round, hex coordinates, and a legend of the terrain, icons and players on it.
+- A player's map shows only what they see now and what they remember, cropped to that area plus one hex. Remembered areas are hatched, with the round they were last seen written inside each one as a plain number; areas from different rounds that touch are hatched in different directions; hexes they never saw are white with a thin grey outline, so it prints well. Every export has the player's name, the round, hex coordinates, and a legend of the terrain, icons and players on it.
 - *World settings* sets the export format (PNG by default, or PDF or JPEG) and the resolution (pixels per hex).
 - **End round** (toolbar) asks first, then recalculates vision, saves the round's memory, autosaves, exports every map numbered with the round that is ending, and advances the round as the last step. The export folder is asked for the first time, then remembered in the world. It is one undo step.
 
