@@ -1,5 +1,6 @@
 """The parts of exporting that need no drawing: file names, what area to crop to,
-and which remembered areas get a "seen round N" label."""
+which remembered areas get a round number, where that number goes, and which way
+each remembered area's hatching runs."""
 
 from __future__ import annotations
 
@@ -7,12 +8,17 @@ import re
 import unicodedata
 from collections import deque
 
+from hexmap.model.geometry import hex_center
 from hexmap.model.hexgrid import neighbours
 from hexmap.model.world import World
 
 Hex = tuple[int, int]
 FORMATS = ("png", "pdf", "jpg")  # the first is the default
 CROP_MARGIN = 1  # hexes of margin around what a player sees or remembers
+# Directions of the remembered-hex hatching, in degrees. Every area gets the first one
+# unless it touches another remembered area, then areas that touch get different ones.
+# Four always do on a hex map; the rest are spares for the odd case they do not.
+HATCH_ANGLES = (45, 135, 0, 90, 22, 112, 67, 157)
 
 
 def clean_name(name: str) -> str:
@@ -58,7 +64,7 @@ def crop_range(world: World, hexes: set[Hex] | None) -> tuple[int, int, int, int
 
 def remembered_areas(world: World, remembered: dict[Hex, int]) -> list[tuple[int, list[Hex]]]:
     """Connected areas of remembered hexes that were last seen in the same round,
-    largest first: each gets one "seen round N" label."""
+    largest first: each gets its round number written inside it once."""
     seen: set[Hex] = set()
     areas = []
     for start in sorted(remembered):
@@ -77,3 +83,54 @@ def remembered_areas(world: World, remembered: dict[Hex, int]) -> list[tuple[int
         areas.append((rnd, area))
     areas.sort(key=lambda a: (-len(a[1]), a[0]))
     return areas
+
+
+def area_hatch_angles(world: World, areas: list[tuple[int, list[Hex]]]) -> list[int]:
+    """The hatching direction of each area (same order as *areas*), so that two
+    remembered areas that touch never share one and stay easy to tell apart."""
+    owner = {h: i for i, (_, area) in enumerate(areas) for h in area}
+    angles: list[int] = []
+    for i, (_, area) in enumerate(areas):
+        taken = set()
+        for h in area:
+            for n in neighbours(world, *h):
+                j = owner.get(n)
+                if j is not None and j < i:
+                    taken.add(angles[j])
+        angles.append(next((a for a in HATCH_ANGLES if a not in taken), HATCH_ANGLES[0]))
+    return angles
+
+
+def hatch_angle_by_hex(world: World, remembered: dict[Hex, int]) -> dict[Hex, int]:
+    """Hatching direction for every remembered hex, given the round each was last seen."""
+    areas = remembered_areas(world, remembered)
+    out: dict[Hex, int] = {}
+    for (_, area), angle in zip(areas, area_hatch_angles(world, areas)):
+        for h in area:
+            out[h] = angle
+    return out
+
+
+def label_hex(world: World, area: list[Hex], avoid: set[Hex] = frozenset()) -> Hex:
+    """The hex of an area where its round number is written: one without icons if
+    there is one, as deep inside the area as possible, then nearest its middle."""
+    inside = set(area)
+    depth: dict[Hex, int] = {}
+    queue: deque[Hex] = deque()
+    for h in area:
+        ns = list(neighbours(world, *h))
+        if len(ns) < 6 or any(n not in inside for n in ns):  # on the edge of the area or map
+            depth[h] = 0
+            queue.append(h)
+    while queue:
+        h = queue.popleft()
+        for n in neighbours(world, *h):
+            if n in inside and n not in depth:
+                depth[n] = depth[h] + 1
+                queue.append(n)
+    pts = {h: hex_center(*h, world.orientation, 1.0) for h in area}
+    mx = sum(x for x, _ in pts.values()) / len(pts)
+    my = sum(y for _, y in pts.values()) / len(pts)
+    return min(area, key=lambda h: (
+        h in avoid, -depth.get(h, 0), (pts[h][0] - mx) ** 2 + (pts[h][1] - my) ** 2, h,
+    ))

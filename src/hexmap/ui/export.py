@@ -2,8 +2,8 @@
 
 A page has a header with the player's name and the round, the map cropped to what
 the player sees or remembers (the whole map for the world export) with hex
-coordinates, "seen round N" labels in the left margin next to each remembered
-area, and a legend of terrain, icons and players on the right.
+coordinates, each remembered area hatched with its round number written inside it
+(areas that touch are hatched in different directions), and a legend of terrain, icons and players on the right.
 
 GM hex notes (world.hex_notes) are never drawn on any export, the world map included.
 """
@@ -14,18 +14,20 @@ import math
 from pathlib import Path
 
 from PySide6.QtCore import QMarginsF, QPointF, QRectF, QSizeF, Qt
-from PySide6.QtGui import QColor, QFont, QFontMetricsF, QImage, QPageSize, QPainter, QPdfWriter, QPen
+from PySide6.QtGui import QColor, QFont, QImage, QPageSize, QPainter, QPdfWriter, QPen
 
 from hexmap.model.coords import format_coord
-from hexmap.model.exports import crop_range, export_filename, remembered_areas, world_folder_name, world_map_filename
+from hexmap.model.exports import (
+    area_hatch_angles, crop_range, export_filename, label_hex, remembered_areas, world_folder_name, world_map_filename,
+)
 from hexmap.model.geometry import hex_center
-from hexmap.model.icons import resolve_type
+from hexmap.model.icons import ICON_AREA_DY, ICON_FILL, icon_slots, resolve_type
 from hexmap.model.memory import player_view, view_icons
 from hexmap.model.players import player_by_id
 from hexmap.model.terrain import CORRUPTED_ID
 from hexmap.model.vision import UNKNOWN_FILL_HEX, UNKNOWN_OUTLINE_HEX, owners_shown_to
 from hexmap.ui.icon_layer import IconLayer
-from hexmap.ui.player_panel import hatch_brush
+from hexmap.ui.player_panel import HatchBrushes, hatch_brush
 from hexmap.ui.render import TerrainPainter, draw_halo_text, hex_polygon, label_font, text_colour
 
 PDF_DPI = 150
@@ -77,7 +79,7 @@ class MapExport:
         self.map_x0, self.map_y0 = min(xs) - s, min(ys) - s
         self.map_w = max(xs) + s - self.map_x0
         self.map_h = max(ys) + s - self.map_y0
-        # remembered areas, labelled in the left margin
+        # remembered areas: each is hatched one way and has its round number inside it
         remembered = {}
         if self.pv is not None:
             for h in self.hexes:
@@ -85,9 +87,15 @@ class MapExport:
                 if m is not None:
                     remembered[h] = m.round
         self.areas = remembered_areas(w, remembered)
+        self.hatch_angle: dict = {}
+        for (_, area), angle in zip(self.areas, area_hatch_angles(w, self.areas)):
+            for h in area:
+                self.hatch_angle[h] = angle
+        with_icons = {(i.col, i.row) for i in self.icons}
+        self.round_labels = [(rnd, label_hex(w, area, with_icons)) for rnd, area in self.areas]
         u = self.unit
         self.header_h = u * 4.2
-        self.left_w = u * 8.5 if self.areas else u * 1.5
+        self.left_w = u * 1.5
         self.legend_w = u * 15
         self.legend = self._legend_entries()
         legend_h = (len(self.legend) + 1) * u * 1.8
@@ -156,11 +164,11 @@ class MapExport:
         p.setFont(label_font(max(7.0, s * 0.30)))
         for rect, text, colour in self._top_labels:
             draw_halo_text(p, rect, text, colour)
+        self._paint_round_labels(p)
         p.restore()
         p.setPen(QPen(QColor(120, 120, 120), 1))
         p.setBrush(Qt.NoBrush)
         p.drawRect(QRectF(mx, my, self.map_w, self.map_h))
-        self._paint_round_labels(p)
         self._paint_legend(p, mx + self.map_w + u * 1.5, my)
 
     def _font(self, scale: float = 1.0, bold: bool = False) -> QFont:
@@ -182,7 +190,7 @@ class MapExport:
         w, s = self.world, self.s
         ox, oy = -self.map_x0, -self.map_y0
         terrain = TerrainPainter(w, s)
-        hatch = hatch_brush()
+        hatch = HatchBrushes()
         edge = QPen(QColor(0, 0, 0, 70), 0.8)
         unknown_pen = QPen(QColor(UNKNOWN_OUTLINE_HEX), 0.8)
         unknown_fill = QColor(UNKNOWN_FILL_HEX)
@@ -207,7 +215,7 @@ class MapExport:
                 fill = terrain.fill(t)
                 if self.pv is not None and self.pv.remembered((c, r)) is not None:
                     p.setPen(Qt.NoPen)
-                    p.setBrush(hatch)
+                    p.setBrush(hatch(self.hatch_angle.get((c, r), 45)))
                     p.drawPolygon(poly)
             colour = text_colour(fill) if tid is not None else QColor(105, 105, 105)
             text = format_coord(c, r, w.width, w.height)
@@ -217,30 +225,22 @@ class MapExport:
                 draw_halo_text(p, QRectF(cx + ox - s, cy + oy + s * 0.22, 2 * s, s * 0.5), text, colour)
 
     def _paint_round_labels(self, p: QPainter) -> None:
-        if not self.areas:
+        """The round each remembered area was last seen, written inside the area where
+        an icon would sit, about as big as one, with no shape around it."""
+        if not self.round_labels:
             return
-        w, s, u = self.world, self.s, self.unit
-        mx, my = self.left_w, self.header_h
-        p.setFont(self._font(0.9, True))
-        fm = QFontMetricsF(p.font())
-        line_h = fm.height() * 1.15
-        placed: list[tuple[float, int, QPointF]] = []
-        for rnd, area in self.areas:
-            pts = [hex_center(c, r, w.orientation, s) for c, r in area]
-            x, y = min(pts)  # the left-most hex of the area
-            anchor = QPointF(mx + x - self.map_x0, my + y - self.map_y0)
-            placed.append((anchor.y(), rnd, anchor))
-        placed.sort(key=lambda t: t[0])
-        last = my - line_h
-        for y, rnd, anchor in placed:
-            y = max(y, last + line_h)  # never overlap the label above
-            last = y
-            text = f"seen round {rnd}"
-            right = mx - u * 0.6
-            p.setPen(QPen(QColor(110, 110, 110), 0.8, Qt.DashLine))
-            p.drawLine(QPointF(right + 2, y), anchor)
-            p.setPen(INK)
-            p.drawText(QRectF(2, y - line_h / 2, right - 2, line_h), Qt.AlignRight | Qt.AlignVCenter, text)
+        w, s = self.world, self.s
+        cell, _ = icon_slots(1)
+        size = cell * ICON_FILL * s
+        p.save()
+        f = label_font(size)
+        f.setWeight(QFont.Bold)
+        p.setFont(f)
+        for rnd, (c, r) in self.round_labels:
+            cx, cy = hex_center(c, r, w.orientation, s)
+            cx, cy = cx - self.map_x0, cy - self.map_y0 + ICON_AREA_DY * s
+            draw_halo_text(p, QRectF(cx - s, cy - size / 2, 2 * s, size), str(rnd), INK)
+        p.restore()
 
     def _paint_legend(self, p: QPainter, x: float, y: float) -> None:
         u = self.unit
@@ -288,7 +288,7 @@ class MapExport:
                 p.drawPolygon(poly)
                 p.setBrush(hatch)
                 p.drawPolygon(poly)
-                label = "Remembered (hatched)"
+                label = "Remembered: round last seen"
             elif kind == "unknown":
                 p.setPen(QPen(QColor(UNKNOWN_OUTLINE_HEX), 0.8))
                 p.setBrush(QColor(UNKNOWN_FILL_HEX))
