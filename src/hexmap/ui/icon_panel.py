@@ -272,13 +272,21 @@ class IconController:
             owner = self.owner_combo.currentText() if self.owner_combo.currentData() else "no owner"
             self.place_hint.setText(
                 f"Placing {t.name} ({owner}): click hexes. Double-click to place and open its settings. "
-                "Click the type again or press S or Esc to stop."
+                f"Click the type again{self._key_hint('Tools/select', ' or press {}')} to stop."
             )
-            self.window.statusBar().showMessage(f"Placing {t.name}. S or Esc to stop, O to change owner.")
+            stop = self._key_hint("Tools/select", " {} to stop.")
+            change = self._key_hint("Icons/pick_owner_for_new_icons", " {} to change owner.")
+            self.window.statusBar().showMessage(f"Placing {t.name}.{stop}{change}")
         else:
             self.place_hint.setText("Pick a type, then click hexes to place it.")
             self.window.statusBar().clearMessage()
         self.stop_action.setEnabled(tid is not None)
+
+    def _key_hint(self, action_id: str, template: str) -> str:
+        """template filled with the action's keys, or "" when it has none."""
+        shortcuts = getattr(self.window, "shortcuts", None)
+        keys = shortcuts.key_text(action_id) if shortcuts else ""
+        return template.format(keys) if keys else ""
 
     def _show_tool_buttons(self, placing: bool) -> None:
         """While placing icons no terrain tool is in use, so no tool button is shown as on."""

@@ -1,16 +1,21 @@
 """Keyboard shortcuts for choosing things without the mouse: terrain, icon types,
 owners and the vision view. Quick pickers pop up a short list at the mouse that
 you narrow by typing; number keys pick a terrain or an owner straight away.
-F1 lists every shortcut in the app."""
+F1 lists every shortcut in the app, and any of them can be changed there;
+the changes are kept in keybindings.json in the config folder."""
 
 from __future__ import annotations
+
+import re
 
 from PySide6.QtCore import QPoint, Qt
 from PySide6.QtGui import QCursor, QKeySequence
 from PySide6.QtWidgets import (
-    QDialog, QDialogButtonBox, QLabel, QLineEdit, QListWidget, QListWidgetItem, QTableWidget, QTableWidgetItem,
-    QVBoxLayout,
+    QDialog, QDialogButtonBox, QGroupBox, QHBoxLayout, QKeySequenceEdit, QLabel, QLineEdit, QListWidget,
+    QListWidgetItem, QMessageBox, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout,
 )
+
+from hexmap.model.keybindings import changed_bindings, find_clash, load_keybindings, save_keybindings
 
 from hexmap.ui.map_view import Tool
 
@@ -149,7 +154,9 @@ class ShortcutController:
         w._act(view_menu, "Pick &vision view…", self.pick_vision_view, "V")
 
         help_menu = w.menuBar().addMenu("&Help")
-        w._act(help_menu, "&Keyboard shortcuts", self.show_shortcuts, QKeySequence.HelpContents)
+        w._act(help_menu, "&Keyboard shortcuts…", self.show_shortcuts, QKeySequence.HelpContents)
+        self._collect()
+        self.load()
 
     # ---- pickers ------------------------------------------------------------------
     def run_picker(self, picker: QuickPicker):
@@ -231,56 +238,337 @@ class ShortcutController:
         if chosen is not None:
             self.window.players.set_viewer(chosen or None)
 
-    # ---- shortcut list ----------------------------------------------------------------
-    def shortcut_rows(self) -> list[tuple[str, str, str]]:
-        """(menu, keys, what it does) for every shortcut, menus first."""
-        rows: list[tuple[str, str, str]] = []
+    # ---- key bindings -------------------------------------------------------------
+    def _collect(self) -> None:
+        """Give every menu action a stable id and remember its built-in keys."""
+        self.entries: list[BindingEntry] = []
+        used: set[str] = set()
 
-        def walk(menu, top: str) -> None:
+        def walk(menu, top: str, prefix: str, fixed: bool) -> None:
             for a in menu.actions():
-                if a.menu() is not None:
-                    summary = a.menu().property("summary")
-                    if summary:
-                        rows.append((top, *summary))
-                    else:
-                        walk(a.menu(), top)
+                if a.isSeparator():
                     continue
-                keys = [s.toString(QKeySequence.NativeText) for s in a.shortcuts() if not s.isEmpty()]
-                if keys:
-                    text = a.text().replace("&&", "\0").replace("&", "").replace("\0", "&")
-                    rows.append((top, " or ".join(keys), text))
+                if a.menu() is not None:
+                    sub = clean_text(a.text())
+                    walk(a.menu(), top, f"{prefix}{slug(sub)}_", fixed or bool(a.menu().property("summary")))
+                    continue
+                text = clean_text(a.text())
+                base = f"{top}/{prefix}{slug(text)}"
+                aid, n = base, 2
+                while aid in used:
+                    aid, n = f"{base}_{n}", n + 1
+                used.add(aid)
+                label = f"{clean_text(menu.title())}: {text}" if prefix else text
+                self.entries.append(BindingEntry(aid, top, label, a, action_keys(a), fixed))
 
         for a in self.window.menuBar().actions():
             if a.menu() is not None:
-                walk(a.menu(), a.text().replace("&", ""))
+                walk(a.menu(), clean_text(a.text()), "", False)
+        self.by_id = {e.id: e for e in self.entries}
+
+    def defaults(self) -> dict[str, list[str]]:
+        return {e.id: list(e.default_keys) for e in self.entries}
+
+    def current(self) -> dict[str, list[str]]:
+        return {e.id: e.keys() for e in self.entries}
+
+    def apply(self, bindings: dict[str, list[str]]) -> None:
+        """Set every action's keys: given ones, else built-in ones. Fixed keys never change."""
+        for e in self.entries:
+            keys = e.default_keys if e.fixed else bindings.get(e.id, e.default_keys)
+            e.action.setShortcuts([QKeySequence(k) for k in with_keypad_enter(keys)])
+        self.refresh_hints()
+
+    def load(self) -> None:
+        saved = load_keybindings()
+        self.apply({aid: keys for aid, keys in saved.items() if aid in self.by_id})
+
+    def save(self) -> None:
+        save_keybindings(changed_bindings(self.current(), self.defaults()))
+
+    def key_text(self, action_id: str) -> str:
+        """The keys of an action for hints, like "S or Esc", or "" when it has none."""
+        e = self.by_id.get(action_id) if hasattr(self, "by_id") else None
+        if e is None:
+            return ""
+        return " or ".join(QKeySequence(k).toString(QKeySequence.NativeText) for k in e.keys())
+
+    def refresh_hints(self) -> None:
+        """Tooltips and labels that name keys follow the GM's own keys."""
+        w = self.window
+
+        def tip(text: str, action_id: str) -> str:
+            keys = self.key_text(action_id)
+            return f"{text} ({keys})" if keys else text
+
+        for tool, (text, aid) in {
+            Tool.SELECT: ("Click a hex to see its details", "Tools/select"),
+            Tool.BRUSH: ("Click or drag to paint", "Tools/brush"),
+            Tool.FILL: ("Change a connected area of the same terrain", "Tools/fill"),
+            Tool.RECTANGLE: ("Drag a box to paint every hex inside it", "Tools/rectangle"),
+        }.items():
+            w.tool_buttons[tool].setToolTip(tip(text, aid))
+        smaller, larger = self.key_text("Tools/smaller_brush"), self.key_text("Tools/larger_brush")
+        w.radius_spin.setToolTip("Brush radius in hexes" + (f". Shortcuts: {smaller} and {larger}" if smaller and larger else ""))
+        picker = self.key_text("Tools/pick_terrain")
+        w.terrain_list.setToolTip(
+            "Pick a terrain to paint with. Right-click a hex on the map to pick up its terrain. "
+            "Shortcuts: 1 to 9 and 0 for the first ten" + (f", {picker} to pick from a list" if picker else "")
+        )
+        owner = self.key_text("Icons/pick_owner_for_new_icons")
+        w.icons.owner_combo.setToolTip(
+            "New icons you place get this owner. Shortcuts: "
+            + (f"{owner} to pick, " if owner else "") + "Alt+1 to Alt+9 for a player, Alt+0 for no owner"
+        )
+        stop = self.key_text("Tools/select")
+        w.icons.stop_action.setText("&Stop placing icons" + (f" ({stop})" if stop else ""))
+        if w.world is not None and w.icons.layer.placing is not None:
+            w.icons._on_placing_changed(w.icons.layer.placing)  # the hint names the stop key
+
+    def shortcut_rows(self) -> list[tuple[str, str, str]]:
+        """(menu, keys, what it does) for every shortcut, menus first."""
+        rows: list[tuple[str, str, str]] = []
+        for e in self.entries:
+            if e.fixed:
+                continue
+            keys = self.key_text(e.id)
+            if keys:
+                rows.append((e.menu, keys, e.text))
+        for a in self.window.menuBar().actions():
+            if a.menu() is not None:
+                for sub in a.menu().actions():
+                    if sub.menu() is not None and sub.menu().property("summary"):
+                        rows.append((clean_text(a.text()), *sub.menu().property("summary")))
         rows += EXTRA_SHORTCUTS
         return rows
 
     def show_shortcuts(self) -> None:
-        dlg = ShortcutsDialog(self.shortcut_rows(), self.window)
-        dlg.exec()
+        dlg = KeyBindingsDialog(self, self.window)
+        if dlg.exec() == QDialog.Accepted:
+            self.apply(dlg.bindings)
+            try:
+                self.save()
+            except OSError as exc:
+                QMessageBox.warning(self.window, "Keyboard shortcuts", f"Could not save your keys: {exc}")
 
 
-class ShortcutsDialog(QDialog):
-    def __init__(self, rows, parent=None) -> None:
+class BindingEntry:
+    def __init__(self, action_id, menu, text, action, default_keys, fixed) -> None:
+        self.id = action_id
+        self.menu = menu
+        self.text = text
+        self.action = action
+        self.default_keys = default_keys
+        self.fixed = fixed  # number keys: shown, but not changed one by one
+
+    def keys(self) -> list[str]:
+        return action_keys(self.action)
+
+
+def action_keys(action) -> list[str]:
+    """An action's keys, with the keypad Enter left out when it only doubles Return."""
+    keys = [k.toString(QKeySequence.PortableText) for k in action.shortcuts() if not k.isEmpty()]
+    if "Return" in keys:
+        keys = [k for k in keys if k != "Enter"]
+    return keys
+
+
+def with_keypad_enter(keys: list[str]) -> list[str]:
+    """Return on the main keyboard also means Enter on the keypad."""
+    return keys + ["Enter"] if "Return" in keys and "Enter" not in keys else list(keys)
+
+
+def clean_text(text: str) -> str:
+    text = text.replace("&&", "\0").replace("&", "").replace("\0", "&")
+    text = re.sub(r"\s*\([^)]*\)\s*$", "", text)  # "Stop placing icons (S or Esc)"
+    return text.strip()
+
+
+def slug(text: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "_", text.lower().replace("…", "")).strip("_")
+
+
+class KeyBindingsDialog(QDialog):
+    """Every menu command with its keys. Pick a row and press new keys to change them."""
+
+    COLUMNS = ["Menu", "Does", "Keys"]
+
+    def __init__(self, controller: ShortcutController, parent=None) -> None:
         super().__init__(parent)
         self.setWindowTitle("Keyboard shortcuts")
+        self.controller = controller
+        self.bindings = controller.current()
+        self.defaults = controller.defaults()
+        self.entries = controller.entries
         lay = QVBoxLayout(self)
-        table = QTableWidget(len(rows), 3)
-        table.setHorizontalHeaderLabels(["Menu", "Keys", "Does"])
-        table.verticalHeader().hide()
-        table.setEditTriggers(QTableWidget.NoEditTriggers)
-        table.setSelectionMode(QTableWidget.NoSelection)
-        for r, row in enumerate(rows):
-            for c, text in enumerate(row):
-                table.setItem(r, c, QTableWidgetItem(text))
-        table.resizeColumnsToContents()
-        table.resizeRowsToContents()
-        table.horizontalHeader().setStretchLastSection(True)
-        lay.addWidget(table)
-        buttons = QDialogButtonBox(QDialogButtonBox.Close)
+        intro = QLabel("Pick a command, then click a key box and press the keys you want. "
+                       "Each command can have two keys.")
+        intro.setWordWrap(True)
+        lay.addWidget(intro)
+
+        self.filter = QLineEdit()
+        self.filter.setPlaceholderText("Search commands or keys")
+        self.filter.setClearButtonEnabled(True)
+        self.filter.textChanged.connect(self._apply_filter)
+        lay.addWidget(self.filter)
+
+        self.table = QTableWidget(0, len(self.COLUMNS))
+        self.table.setHorizontalHeaderLabels(self.COLUMNS)
+        self.table.verticalHeader().hide()
+        self.table.setEditTriggers(QTableWidget.NoEditTriggers)
+        self.table.setSelectionBehavior(QTableWidget.SelectRows)
+        self.table.setSelectionMode(QTableWidget.SingleSelection)
+        self.table.currentCellChanged.connect(lambda *_: self._load_row())
+        lay.addWidget(self.table, 1)
+
+        edit = QGroupBox("Keys for the selected command")
+        el = QHBoxLayout(edit)
+        self.key_edits = []
+        for n in range(2):
+            ke = QKeySequenceEdit()
+            ke.setMaximumSequenceLength(1)
+            ke.setClearButtonEnabled(True)
+            ke.editingFinished.connect(lambda n=n: self._on_key_edited(n))
+            self.key_edits.append(ke)
+            el.addWidget(QLabel("Key" if n == 0 else "or"))
+            el.addWidget(ke, 1)
+        self.default_btn = QPushButton("Default")
+        self.default_btn.setToolTip("Put back this command's built-in keys")
+        self.default_btn.clicked.connect(self._reset_row)
+        el.addWidget(self.default_btn)
+        lay.addWidget(edit)
+        self.edit_box = edit
+        self.message = QLabel()
+        self.message.setWordWrap(True)
+        lay.addWidget(self.message)
+
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel | QDialogButtonBox.RestoreDefaults)
+        buttons.button(QDialogButtonBox.RestoreDefaults).setText("Reset all to defaults")
+        buttons.button(QDialogButtonBox.RestoreDefaults).clicked.connect(self.reset_all)
+        buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         lay.addWidget(buttons)
-        self.table = table
-        self.resize(620, 560)
+        self._fill_table()
+        self.resize(680, 640)
 
+    # ---- table ----------------------------------------------------------------------
+    def _rows(self):
+        """Editable commands, then the fixed number keys and mouse actions."""
+        rows = [(e.id, e.menu, e.text) for e in self.entries if not e.fixed]
+        for menu, keys, text in self.controller.shortcut_rows():
+            if (menu, keys, text) in EXTRA_SHORTCUTS or "…" in keys:
+                rows.append((None, menu, text, keys))
+        return rows
+
+    def _fill_table(self) -> None:
+        rows = self._rows()
+        self.table.setRowCount(len(rows))
+        grey = self.palette().color(self.palette().ColorGroup.Disabled, self.palette().ColorRole.Text)
+        for r, row in enumerate(rows):
+            aid, menu, text = row[:3]
+            keys = self._keys_text(aid) if aid else f"{row[3]}  (fixed)"
+            for c, value in enumerate((menu, text, keys)):
+                item = QTableWidgetItem(value)
+                item.setData(Qt.UserRole, aid)
+                if aid is None:
+                    item.setForeground(grey)
+                self.table.setItem(r, c, item)
+        self.table.resizeColumnsToContents()
+        self.table.resizeRowsToContents()
+        self.table.horizontalHeader().setStretchLastSection(True)
+        self.table.setCurrentCell(0, 0)
+        self._load_row()
+
+    def _keys_text(self, aid: str) -> str:
+        keys = self.bindings.get(aid, [])
+        text = " or ".join(QKeySequence(k).toString(QKeySequence.NativeText) for k in keys)
+        if keys != self.defaults.get(aid, []):
+            text += "  (changed)" if text else "(none, changed)"
+        return text
+
+    def _refresh_keys_column(self) -> None:
+        for r in range(self.table.rowCount()):
+            aid = self.table.item(r, 0).data(Qt.UserRole)
+            if aid:
+                self.table.item(r, 2).setText(self._keys_text(aid))
+
+    def _apply_filter(self, text: str) -> None:
+        needle = text.strip().lower()
+        for r in range(self.table.rowCount()):
+            row_text = " ".join(self.table.item(r, c).text().lower() for c in range(3))
+            self.table.setRowHidden(r, bool(needle) and needle not in row_text)
+
+    def current_id(self) -> str | None:
+        item = self.table.item(self.table.currentRow(), 0)
+        return item.data(Qt.UserRole) if item else None
+
+    def select(self, aid: str) -> None:
+        for r in range(self.table.rowCount()):
+            if self.table.item(r, 0).data(Qt.UserRole) == aid:
+                self.table.setCurrentCell(r, 0)
+                return
+        raise KeyError(aid)
+
+    def _load_row(self) -> None:
+        aid = self.current_id()
+        self.edit_box.setEnabled(aid is not None)
+        keys = self.bindings.get(aid, []) if aid else []
+        for n, ke in enumerate(self.key_edits):
+            ke.blockSignals(True)
+            ke.setKeySequence(QKeySequence(keys[n]) if n < len(keys) else QKeySequence())
+            ke.blockSignals(False)
+        self.message.setText("" if aid else "Number keys and mouse actions can't be changed here.")
+
+    # ---- editing ----------------------------------------------------------------------
+    def _on_key_edited(self, n: int) -> None:
+        aid = self.current_id()
+        if aid is None:
+            return
+        keys = [ke.keySequence().toString(QKeySequence.PortableText) for ke in self.key_edits]
+        if not self.set_keys(aid, [k for k in keys if k]):
+            self._load_row()
+
+    def set_keys(self, aid: str, keys: list[str]) -> bool:
+        """Give a command these keys. A key another command uses moves here if the GM agrees.
+        Returns False if nothing changed."""
+        keys = list(dict.fromkeys(k for k in keys if k))
+        name = self.controller.by_id[aid].text
+        for key in keys:
+            shown = QKeySequence(key).toString(QKeySequence.NativeText)
+            if key in RESERVED_KEYS:
+                self.message.setText(f"{shown} moves and zooms the map, so it can't be used.")
+                return False
+            other = find_clash(self.bindings, key, except_id=aid)
+            if other is None:
+                continue
+            other_entry = self.controller.by_id[other]
+            if other_entry.fixed:
+                self.message.setText(f"{shown} is already {other_entry.text}, which can't be changed.")
+                return False
+            if not self.confirm(f"{shown} is already used for \u201c{other_entry.text}\u201d.\n\n"
+                                f"Use it for \u201c{name}\u201d instead?"):
+                return False
+            self.bindings[other] = [k for k in self.bindings[other] if k != key]
+        self.bindings[aid] = keys
+        self.message.setText("")
+        self._refresh_keys_column()
+        self._load_row()
+        return True
+
+    def confirm(self, question: str) -> bool:
+        return QMessageBox.question(self, "Key already in use", question) == QMessageBox.Yes
+
+    def _reset_row(self) -> None:
+        aid = self.current_id()
+        if aid is not None:
+            self.set_keys(aid, self.defaults.get(aid, []))
+
+    def reset_all(self) -> None:
+        self.bindings = dict(self.defaults)
+        self.message.setText("Every command has its built-in keys again. Press OK to keep that.")
+        self._refresh_keys_column()
+        self._load_row()
+
+
+# Keys the map itself uses: arrows scroll, + and - zoom.
+RESERVED_KEYS = {"Left", "Right", "Up", "Down", "+", "=", "-"}

@@ -124,7 +124,7 @@ round, "seen round N" labels in the margin and a legend.
 
 **Keyboard shortcuts**
 
-*Help → Keyboard shortcuts* (F1) lists every shortcut. The ones for choosing things without the sidebar:
+*Help → Keyboard shortcuts…* (F1) lists every shortcut, and you can change them there: pick a command, click a key box and press the keys you want (two per command). A key another command already uses moves over if you agree; *Default* puts back one command's keys and *Reset all to defaults* puts back all of them. Your keys are kept in `keybindings.json` in the app's config folder and apply to every world. The number keys, the arrow keys and + / - stay fixed. The built-in keys for choosing things without the sidebar:
 
 | Keys | Does |
 | --- | --- |
@@ -144,6 +144,7 @@ Single keys never fire while you type in a box, such as the round counter.
 ## Where the app keeps its files
 
 - Defaults for new worlds: `defaults.json`
+- Keyboard shortcuts you changed: `keybindings.json`
 - Your own pattern images: `patterns/`
 - Your own icon types: `icons/` (an image and a `.json` settings file each)
 - Autosave backups: `autosave/`
