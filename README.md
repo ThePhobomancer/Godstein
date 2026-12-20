@@ -52,7 +52,7 @@ round, "seen round N" labels in the margin and a legend.
 **Stage 2 – terrain and painting**
 
 - Terrain palette in the sidebar. Picking a terrain turns the mouse into a brush.
-- Tools: **Brush** (B) with a radius of 1 hex up to 10, changed with `[` and `]` and shown as an outline; **Fill** (F) for a connected area; **Rectangle** (R) to drag a box; **Select** (Esc).
+- Tools: **Brush** (B) with a radius of 1 hex up to 10, changed with `[` and `]` and shown as an outline; **Fill** (F) for a connected area; **Rectangle** (R) to drag a box; **Select** (S or Esc).
 - **Eyedropper:** right-click a hex (without dragging) to pick up its terrain. Right-drag still pans.
 - **Only paint over** limits every tool to one terrain type.
 - Brushes and fill follow wrap-around across the map edges.
@@ -63,7 +63,7 @@ round, "seen round N" labels in the margin and a legend.
 
 **Stage 3 – icons**
 
-- The **Icons** box in the sidebar lists the icon types (the 16 from the spec to start with). Click one, then click hexes to place it; click it again, press Esc or pick a terrain tool to stop. New icons start hidden or visible according to their type.
+- The **Icons** box in the sidebar lists the icon types (the 16 from the spec to start with). Click one, then click hexes to place it; click it again, press S or Esc, or pick a terrain tool to stop. New icons start hidden or visible according to their type.
 - While placing, double-click a hex to place an icon and open its settings straight away (Ctrl+E also edits the icon you just placed). No tool button is lit while placing, since no terrain tool is in use.
 - **Owner** (in the Icons box): pick a player, or *No owner*, before placing; every icon you place gets that owner.
 - Several icons in one hex sit in a small grid so they never overlap. Click an icon to select it, drag it to another hex to move it, double-click it (or *Edit…*) to edit it.
@@ -121,6 +121,25 @@ round, "seen round N" labels in the margin and a legend.
 - Shrinking the map warns about notes in the hexes it removes.
 
 ![A GM note on the selected hex, shown in the sidebar, with note markers on the map](docs/screenshots/hex-notes.png)
+
+**Keyboard shortcuts**
+
+*Help → Keyboard shortcuts* (F1) lists every shortcut. The ones for choosing things without the sidebar:
+
+| Keys | Does |
+| --- | --- |
+| S or Esc | Select tool (also stops placing icons) |
+| B, F, R | Brush, Fill, Rectangle |
+| 1 … 9, 0 | Paint with the 1st … 10th terrain in the list (from Select, this switches to the brush, like clicking the terrain) |
+| T | Pick a terrain from a short list at the mouse: type a few letters, Enter to choose, Esc to cancel |
+| I | Pick an icon type and start placing it, from the same kind of list |
+| O | Pick the owner for new icons |
+| Alt+1 … Alt+9, Alt+0 | Owner for new icons: the 1st … 9th player, or no owner |
+| V | Pick the vision view: the GM view or one player |
+| Enter or Ctrl+E | Edit the selected icon |
+| `[` and `]` | Smaller and larger brush |
+
+Single keys never fire while you type in a box, such as the round counter.
 
 ## Where the app keeps its files
 
