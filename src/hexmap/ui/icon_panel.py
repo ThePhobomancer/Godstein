@@ -13,10 +13,12 @@ from PySide6.QtWidgets import (
 
 from hexmap.model.icon_actions import DeleteIconsAction, EditIconAction, SetIconTypeAction, set_hidden
 from hexmap.model.icons import (
-    embed_used_types, icon_by_id, icons_at, load_library, merged_types, player_choices, player_info, resolve_type,
-    unique_type_id, user_icons_dir, write_icon_type,
+    embed_used_types, group_of, group_title, icon_by_id, icons_at, load_library, merged_types, player_choices,
+    player_info, resolve_type, type_groups, unique_type_id, user_icons_dir, write_icon_type,
 )
+from hexmap.model.folders import list_subfolders
 from hexmap.model.placement import choose_hexes, placement_action
+from hexmap.ui.folder_dialogs import NewFolderDialog
 from hexmap.ui.icon_dialogs import IconDialog, IconTypeDialog
 from hexmap.ui.icon_images import IconImages
 from hexmap.ui.icon_layer import IconLayer
@@ -134,6 +136,7 @@ class IconController:
         m.addSeparator()
         act("&Add icon type from image…", self.import_type)
         act("Edit icon &type…", self.edit_type)
+        act("&New icon folder…", self.new_folder)
         act("&Open my icons folder", self.open_folder)
         act("&Reload icons folder", self.reload_library)
         self.stop_action.setEnabled(self.layer.placing is not None)
@@ -175,10 +178,21 @@ class IconController:
         current = self.layer.placing
         self.palette.blockSignals(True)
         self.palette.clear()
+        group = ""
         for t in self.types().values():
+            g = group_of(t.id)
+            if g != group:  # a heading for each icons subfolder
+                group = g
+                head = QListWidgetItem(group_title(g))
+                head.setFlags(Qt.NoItemFlags)
+                font = head.font()
+                font.setBold(True)
+                head.setFont(font)
+                head.setForeground(QColor(90, 90, 90))
+                self.palette.addItem(head)
             item = QListWidgetItem(self.images.qicon(t, 22, t.hidden_by_default), t.name)
             item.setData(Qt.UserRole, t.id)
-            tips = [t.shape.capitalize()]
+            tips = ([f"Group: {group_title(g)}"] if g else []) + [t.shape.capitalize()]
             if t.hidden_by_default:
                 tips.append("hidden by default")
             tips.append("gives vision" if t.gives_vision else "no vision")
@@ -253,6 +267,8 @@ class IconController:
     # ---- events -----------------------------------------------------------------------
     def _on_palette_click(self, item) -> None:
         tid = item.data(Qt.UserRole)
+        if tid is None:
+            return  # a group heading
         if tid == self.layer.placing:
             self.layer.set_placing(None, self.view)
         else:
@@ -372,11 +388,11 @@ class IconController:
             self.window.do(DeleteIconsAction([icon.id]))
 
     def import_type(self) -> None:
-        dlg = IconTypeDialog(self.images, None, parent=self.window)
+        dlg = IconTypeDialog(self.images, None, groups=self.folders(), parent=self.window)
         if dlg.exec() != QDialog.Accepted:
             return
         t = dlg.result_type()
-        t.id = unique_type_id(t.name, set(self.types()))
+        t.id = unique_type_id(t.name, set(self.types()), dlg.group())
         try:
             write_icon_type(user_icons_dir(), t)
         except OSError as exc:
@@ -408,6 +424,18 @@ class IconController:
             self.window.do(SetIconTypeAction(new))
         else:
             self.refresh()
+
+    def folders(self) -> list[str]:
+        """Groups that have icon types, plus every folder made in the icons folder."""
+        found = set(type_groups(self.types())) | set(list_subfolders(user_icons_dir()))
+        return sorted((g for g in found if g), key=str.lower)
+
+    def new_folder(self) -> str | None:
+        dlg = NewFolderDialog("icon", user_icons_dir(), self.folders(), parent=self.window)
+        if dlg.exec() != QDialog.Accepted:
+            return None
+        self.window.statusBar().showMessage(f"Made the icon folder {group_title(dlg.group)}", 4000)
+        return dlg.group
 
     def open_folder(self) -> None:
         folder = user_icons_dir()

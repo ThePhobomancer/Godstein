@@ -6,8 +6,8 @@ import re
 from pathlib import Path
 from typing import Callable
 
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor, QIcon, QPixmap
+from PySide6.QtCore import Qt, QUrl
+from PySide6.QtGui import QColor, QDesktopServices, QIcon, QPixmap
 from PySide6.QtWidgets import (
     QColorDialog, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog,
     QFormLayout, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem,
@@ -17,9 +17,12 @@ from PySide6.QtWidgets import (
 from hexmap.model.actions import (
     Action, AddTerrainTypeAction, DeleteTerrainTypeAction, EditTerrainTypeAction,
 )
-from hexmap.model.patterns import available_patterns, import_pattern
+from hexmap.model.folders import list_subfolders
+from hexmap.model.icons import group_title
+from hexmap.model.patterns import available_patterns, import_pattern, pattern_group, pattern_label, user_patterns_dir
 from hexmap.model.terrain import TerrainType
 from hexmap.model.world import World
+from hexmap.ui.folder_dialogs import NewFolderDialog, folder_combo
 
 IMPASSABLE = 99
 
@@ -74,12 +77,25 @@ class TerrainTypesDialog(QDialog):
         self.apply_btn.clicked.connect(self._apply)
         add_pattern = QPushButton("Add pattern file…")
         add_pattern.clicked.connect(self._add_pattern)
+        # pattern files can be kept in folders; the Pattern list groups them
+        self.pattern_folder = folder_combo(self._pattern_folders())
+        self.pattern_folder.setToolTip("The folder in your patterns folder that new pattern files are copied to.")
+        new_folder = QPushButton("New folder…")
+        new_folder.clicked.connect(self._new_pattern_folder)
+        open_folder = QPushButton("Open patterns folder")
+        open_folder.clicked.connect(self._open_pattern_folder)
+        folder_row = QHBoxLayout()
+        folder_row.addWidget(QLabel("Add to folder"))
+        folder_row.addWidget(self.pattern_folder, 1)
+        folder_row.addWidget(new_folder)
 
         right = QVBoxLayout()
         right.addLayout(form)
         right.addWidget(self.protected_note)
         right.addWidget(self.apply_btn)
+        right.addLayout(folder_row)
         right.addWidget(add_pattern)
+        right.addWidget(open_folder)
         right.addStretch(1)
 
         self.add_btn = QPushButton("Add terrain…")
@@ -126,9 +142,18 @@ class TerrainTypesDialog(QDialog):
     def _fill_patterns(self, selected: str | None) -> None:
         self.pattern.clear()
         self.pattern.addItem("None (plain)", None)
-        ids = sorted(set(available_patterns()) | set(self.world.pattern_images) | ({selected} if selected else set()))
-        for pid in ids:
-            self.pattern.addItem(pid.replace("_", " "), pid)
+        ids = set(available_patterns()) | set(self.world.pattern_images) | ({selected} if selected else set())
+        # top-level patterns first, then one heading per subfolder
+        ordered = sorted(ids, key=lambda pid: (pattern_group(pid) != "", pattern_group(pid).lower(), pid.lower()))
+        group = ""
+        for pid in ordered:
+            g = pattern_group(pid)
+            if g != group:
+                group = g
+                self.pattern.addItem(f"— {group_title(g)} —", None)
+                head = self.pattern.model().item(self.pattern.count() - 1)
+                head.setEnabled(False)  # a heading, not a choice
+            self.pattern.addItem(("    " if g else "") + pattern_label(pid), pid)
         self.pattern.setCurrentIndex(max(0, self.pattern.findData(selected)))
 
     def _set_colour(self, colour: str) -> None:
@@ -199,12 +224,30 @@ class TerrainTypesDialog(QDialog):
         self.do(DeleteTerrainTypeAction(t.id))
         self.refresh()
 
+    def _pattern_folders(self) -> list[str]:
+        found = set(list_subfolders(user_patterns_dir())) | {pattern_group(p) for p in available_patterns()}
+        return sorted((g for g in found if g), key=str.lower)
+
+    def _new_pattern_folder(self) -> None:
+        dlg = NewFolderDialog("pattern", user_patterns_dir(), self._pattern_folders(),
+                              self.pattern_folder.currentData() or "", parent=self)
+        if dlg.exec() != QDialog.Accepted:
+            return
+        if self.pattern_folder.findData(dlg.group) < 0:
+            self.pattern_folder.addItem(group_title(dlg.group), dlg.group)
+        self.pattern_folder.setCurrentIndex(self.pattern_folder.findData(dlg.group))
+
+    def _open_pattern_folder(self) -> None:
+        folder = user_patterns_dir()
+        folder.mkdir(parents=True, exist_ok=True)
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
+
     def _add_pattern(self) -> None:
         path, _ = QFileDialog.getOpenFileName(self, "Add pattern file", "", "Images (*.png *.jpg *.jpeg *.bmp *.gif *.webp)")
         if not path:
             return
         try:
-            pid = import_pattern(Path(path))
+            pid = import_pattern(Path(path), self.pattern_folder.currentData() or "")
         except (OSError, ValueError) as exc:
             QMessageBox.warning(self, "Could not add pattern", str(exc))
             return

@@ -69,6 +69,7 @@ Each hex has one terrain type. Each terrain type has a name, a colour, a pattern
 
 - Patterns are drawn in a slightly darker or lighter shade of the terrain colour, so terrain can be told apart without relying on colour alone (for example by colourblind players). Patterns can be turned off in settings.
 - Patterns are image files in a `patterns` folder. The GM can add new pattern files and assign them to new or existing terrain types.
+- The `patterns` and `icons` folders can hold subfolders at any depth. The app finds files in them, shows each folder as a group (pattern list, icon palette), and can make new folders (including folders inside folders) and save new files into a chosen folder. A file's folder is part of its id (`animals/wolf`), so equal names in different folders do not clash.
 - **Deleting a terrain type** is a rare admin action, behind a confirmation. All hexes of the deleted terrain become **Corrupted land**, and any player settings for the deleted terrain are removed. Corrupted land is also used for any hex whose terrain type is missing, for example in a world file that refers to a terrain that no longer exists. Corrupted land is protected: it cannot be deleted, but its colour, pattern and vision cost can be edited like any other terrain. Every other terrain type, including grassland, can be deleted.
 
 ### Zoom levels

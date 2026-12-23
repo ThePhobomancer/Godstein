@@ -10,6 +10,10 @@ The built-in types live in the package (hexmap/data/icons). The GM's own types l
 in the user icons folder (see user_icons_dir) and replace built-in types with the
 same id. The id of a type is the settings file's name without ".json".
 
+Icons can be sorted into subfolders, at any depth, such as icons/animal/wolf.json.
+The folder becomes part of the id ("animal/wolf"), so two types called "wolf" in
+different folders never clash, and the palette shows each folder as a group.
+
 When a world uses a type, a copy of it (image included) is kept in the world, so the
 world opens the same on another computer.
 
@@ -125,43 +129,69 @@ def user_icons_dir() -> Path:
     return config_dir() / "icons"
 
 
-def _find_image(folder: Path, type_id: str, named: str | None) -> Path | None:
+def group_of(type_id: str) -> str:
+    """The subfolder a type lives in ("animal" for "animal/wolf"), or "" for the top."""
+    return type_id.rpartition("/")[0]
+
+
+def group_title(group: str) -> str:
+    """How a group is shown: "animal/big_cats" -> "Animal / Big cats"."""
+    parts = [g.replace("_", " ").replace("-", " ").strip() for g in group.split("/") if g]
+    return " / ".join(p[:1].upper() + p[1:] for p in parts)
+
+
+def type_groups(types: dict[str, IconType]) -> list[str]:
+    """Every group that has at least one type, top level ("") first."""
+    return sorted({group_of(tid) for tid in types}, key=lambda g: (g != "", g.lower()))
+
+
+def _visible_files(folder: Path, pattern: str):
+    """Files matching *pattern* in *folder* and its subfolders, skipping hidden ones."""
+    for p in sorted(folder.rglob(pattern)):
+        rel = p.relative_to(folder)
+        if p.is_file() and not any(part.startswith(".") for part in rel.parts):
+            yield p, rel
+
+
+def _find_image(folder: Path, base: str, named: str | None) -> Path | None:
     if named:
         p = folder / named
         if p.is_file():
             return p
     for ext in IMAGE_EXTENSIONS:
-        p = folder / f"{type_id}{ext}"
+        p = folder / f"{base}{ext}"
         if p.is_file():
             return p
     return None
 
 
 def load_icon_folder(folder: Path) -> tuple[dict[str, IconType], list[str]]:
-    """Read every *.json settings file in a folder. Returns the types and any problems.
-    A type whose image is missing is still loaded; it is drawn as an empty hexagon."""
+    """Read every *.json settings file in a folder and its subfolders. Returns the types
+    and any problems. A type whose image is missing is still loaded; it is drawn as an
+    empty hexagon."""
     types: dict[str, IconType] = {}
     problems: list[str] = []
     if not folder.is_dir():
         return types, problems
-    for settings in sorted(folder.glob("*.json")):
-        type_id = settings.stem
+    for settings, rel in _visible_files(folder, "*.json"):
+        type_id = rel.with_suffix("").as_posix()
+        shown = rel.as_posix()
         try:
             data = json.loads(settings.read_text("utf-8"))
             if not isinstance(data, dict):
                 raise ValueError("not a JSON object")
         except (OSError, ValueError) as exc:
-            problems.append(f"{settings.name}: {exc}")
+            problems.append(f"{shown}: {exc}")
             continue
-        image = _find_image(folder, type_id, data.get("image"))
+        image = _find_image(settings.parent, settings.stem, data.get("image"))
         image_data = None
         if image is not None:
             try:
                 image_data = image.read_bytes()
             except OSError as exc:
-                problems.append(f"{image.name}: {exc}")
+                problems.append(f"{image.relative_to(folder).as_posix()}: {exc}")
         else:
-            problems.append(f"{settings.name}: image not found")
+            problems.append(f"{shown}: image not found")
         types[type_id] = IconType.from_settings(
             type_id, data, image.name if image else data.get("image"), image_data
         )
@@ -169,7 +199,12 @@ def load_icon_folder(folder: Path) -> tuple[dict[str, IconType], list[str]]:
 
 
 def sort_types(types: dict[str, IconType]) -> dict[str, IconType]:
-    return dict(sorted(types.items(), key=lambda kv: (kv[1].order, kv[1].name.lower())))
+    """Top-level types first, then each group in name order; by order and name inside."""
+    def key(kv):
+        g = group_of(kv[0])
+        return (g != "", g.lower(), kv[1].order, kv[1].name.lower())
+
+    return dict(sorted(types.items(), key=key))
 
 
 def load_library(user_dir: Path | None = None) -> tuple[dict[str, IconType], list[str]]:
@@ -185,8 +220,15 @@ def slugify(name: str) -> str:
     return s or "icon"
 
 
-def unique_type_id(name: str, taken) -> str:
-    base = slugify(name)
+def clean_group(group: str) -> str:
+    """A group typed by the GM as a safe folder path: "Animals / Big cats" -> "animals/big_cats"."""
+    parts = [slugify(g) for g in re.split(r"[/\\]+", group or "") if g.strip()]
+    return "/".join(p for p in parts if p)
+
+
+def unique_type_id(name: str, taken, group: str = "") -> str:
+    group = clean_group(group)
+    base = f"{group}/{slugify(name)}" if group else slugify(name)
     tid, n = base, 2
     while tid in taken:
         tid, n = f"{base}_{n}", n + 1
@@ -194,15 +236,19 @@ def unique_type_id(name: str, taken) -> str:
 
 
 def write_icon_type(folder: Path, icon_type: IconType) -> None:
-    """Save a type as an image file and a settings file in an icons folder."""
+    """Save a type as an image file and a settings file in an icons folder; a type in a
+    group ("animal/wolf") goes into that subfolder."""
+    group, _, base = icon_type.id.rpartition("/")
+    if group:
+        folder = folder.joinpath(*group.split("/"))
     folder.mkdir(parents=True, exist_ok=True)
     if icon_type.image_data:
         ext = Path(icon_type.image_name or "").suffix.lower()
         if ext not in IMAGE_EXTENSIONS:
             ext = ".png"
-        icon_type.image_name = f"{icon_type.id}{ext}"
+        icon_type.image_name = f"{base}{ext}"
         (folder / icon_type.image_name).write_bytes(icon_type.image_data)
-    (folder / f"{icon_type.id}.json").write_text(json.dumps(icon_type.settings_dict(), indent=2) + "\n", "utf-8")
+    (folder / f"{base}.json").write_text(json.dumps(icon_type.settings_dict(), indent=2) + "\n", "utf-8")
 
 
 def merged_types(world, library: dict[str, IconType]) -> dict[str, IconType]:

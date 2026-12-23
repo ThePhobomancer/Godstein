@@ -12,7 +12,8 @@ from PySide6.QtWidgets import (
     QPushButton, QVBoxLayout, QWidget,
 )
 
-from hexmap.model.icons import IMAGE_EXTENSIONS, SHAPES, IconType, player_choices
+from hexmap.model.icons import IMAGE_EXTENSIONS, SHAPES, IconType, group_of, group_title, player_choices
+from hexmap.ui.folder_dialogs import NewFolderDialog, folder_combo
 from hexmap.ui.icon_images import IconImages, decode_image
 
 IMAGE_FILTER = "Images (" + " ".join(f"*{e}" for e in IMAGE_EXTENSIONS) + ");;All files (*)"
@@ -149,7 +150,10 @@ class IconDialog(QDialog):
 class IconTypeDialog(QDialog):
     """Add a new icon type from an image file, or edit an existing type's settings."""
 
-    def __init__(self, images: IconImages, icon_type: IconType | None = None, in_world: bool = False, parent=None) -> None:
+    def __init__(
+        self, images: IconImages, icon_type: IconType | None = None, in_world: bool = False,
+        groups: list[str] | None = None, parent=None,
+    ) -> None:
         super().__init__(parent)
         self.images = images
         self.is_new = icon_type is None
@@ -171,6 +175,19 @@ class IconTypeDialog(QDialog):
 
         self.name_edit = QLineEdit(t.name)
         form.addRow("Name", self.name_edit)
+        # the folder (group) is the subfolder of the icons folder the type is saved in
+        self.group_combo = folder_combo(groups or [])
+        self.group_combo.setToolTip("The folder in your icons folder this icon is saved in. "
+                                    "The palette shows each folder as its own group.")
+        new_folder = QPushButton("New folder…")
+        new_folder.clicked.connect(self._new_folder)
+        group_row = QHBoxLayout()
+        group_row.addWidget(self.group_combo, 1)
+        group_row.addWidget(new_folder)
+        if self.is_new:
+            form.addRow("Folder", group_row)
+        elif group_of(t.id):
+            form.addRow("Folder", QLabel(group_title(group_of(t.id))))
         self.shape_combo = QComboBox()
         for s in SHAPES:
             self.shape_combo.addItem(s.capitalize(), s)
@@ -259,6 +276,20 @@ class IconTypeDialog(QDialog):
             QMessageBox.warning(self, "Image needed", "Choose an image file for the icon.")
             return
         self.accept()
+
+    def group(self) -> str:
+        return self.group_combo.currentData() or ""
+
+    def _new_folder(self) -> None:
+        from hexmap.model.icons import user_icons_dir
+
+        folders = [self.group_combo.itemData(i) for i in range(1, self.group_combo.count())]
+        dlg = NewFolderDialog("icon", user_icons_dir(), folders, self.group(), parent=self)
+        if dlg.exec() != QDialog.Accepted:
+            return
+        if self.group_combo.findData(dlg.group) < 0:
+            self.group_combo.addItem(group_title(dlg.group), dlg.group)
+        self.group_combo.setCurrentIndex(self.group_combo.findData(dlg.group))
 
     def result_type(self) -> IconType:
         t = self.icon_type.copy()

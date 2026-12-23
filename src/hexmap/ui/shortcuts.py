@@ -197,7 +197,13 @@ class ShortcutController:
 
     def pick_icon_type(self) -> None:
         icons = self.window.icons
-        entries = [(icons.images.qicon(t, 20, t.hidden_by_default), t.name, t.id) for t in icons.types().values()]
+        from hexmap.model.icons import group_of, group_title
+
+        entries = [
+            (icons.images.qicon(t, 20, t.hidden_by_default),
+             f"{group_title(group_of(t.id))}: {t.name}" if group_of(t.id) else t.name, t.id)
+            for t in icons.types().values()
+        ]
         tid = self.run_picker(QuickPicker("Place icon", entries, icons.layer.placing, self.window))
         if tid is not None:
             icons._start_placing(tid)
